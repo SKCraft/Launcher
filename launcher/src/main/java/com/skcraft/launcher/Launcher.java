@@ -13,17 +13,21 @@ import com.google.common.base.Supplier;
 import com.google.common.util.concurrent.ListeningExecutorService;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.skcraft.launcher.auth.*;
+import com.skcraft.launcher.browser.BrowserBootstrap;
 import com.skcraft.launcher.launch.LaunchSupervisor;
 import com.skcraft.launcher.model.minecraft.Library;
 import com.skcraft.launcher.model.minecraft.VersionManifest;
 import com.skcraft.launcher.persistence.Persistence;
+import com.skcraft.launcher.swing.LauncherLookAndFeel;
 import com.skcraft.launcher.swing.SwingHelper;
 import com.skcraft.launcher.update.UpdateManager;
+import com.skcraft.launcher.update.runtime.JavaRuntimeManager;
 import com.skcraft.launcher.util.Environment;
 import com.skcraft.launcher.util.HttpRequest;
+import com.skcraft.launcher.util.LogBuffer;
 import com.skcraft.launcher.util.SharedLocale;
 import com.skcraft.launcher.util.SimpleLogFormatter;
-import com.sun.management.OperatingSystemMXBean;
+import com.skcraft.launcher.util.WindowsAppIdentity;
 import lombok.Getter;
 import lombok.NonNull;
 import lombok.Setter;
@@ -36,7 +40,6 @@ import java.io.File;
 import java.io.FileFilter;
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
-import java.lang.management.ManagementFactory;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.util.Locale;
@@ -63,6 +66,7 @@ public final class Launcher {
     @Getter private final Configuration config;
     @Getter private final AccountList accounts;
     @Getter private final AssetsRoot assets;
+    @Getter private final JavaRuntimeManager runtimeManager;
     @Getter private final LaunchSupervisor launchSupervisor = new LaunchSupervisor(this);
     @Getter private final UpdateManager updateManager = new UpdateManager(this);
     @Getter private final InstanceTasks instanceTasks = new InstanceTasks(this);
@@ -93,10 +97,14 @@ public final class Launcher {
         this.properties = LauncherUtils.loadProperties(Launcher.class, "launcher.properties", "com.skcraft.launcher.propertiesFile");
         this.instances = new InstanceList(this);
         this.assets = new AssetsRoot(new File(baseDir, "assets"));
+        this.runtimeManager = new JavaRuntimeManager(new File(baseDir, "runtimes"));
         this.config = Persistence.load(new File(configDir, "config.json"), Configuration.class);
         this.accounts = Persistence.load(new File(configDir, "accounts.dat"), AccountList.class);
 
-        setDefaultConfig();
+        // Ensure an active account is selected for older account lists.
+        if (this.accounts.migrateActiveAccount()) {
+            Persistence.commitAndForget(this.accounts);
+        }
 
         executor.submit(new Runnable() {
             @Override
@@ -104,32 +112,6 @@ public final class Launcher {
                 cleanupExtractDir();
             }
         });
-
-        updateManager.checkForUpdate(null);
-    }
-
-    /**
-     * Updates any incorrect / unset configuration settings with defaults.
-     */
-    public void setDefaultConfig() {
-        double configMax = config.getMaxMemory() / 1024.0;
-        double suggestedMax = 2;
-        double available = Double.MAX_VALUE;
-
-        try {
-            OperatingSystemMXBean bean = (OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
-            available = bean.getTotalPhysicalMemorySize() / 1024.0 / 1024.0 / 1024.0;
-            if (available <= 6) {
-                suggestedMax = available * 0.48;
-            } else {
-                suggestedMax = 4;
-            }
-        } catch (Exception ignored) {
-        }
-
-        if (config.getMaxMemory() <= 0 || configMax >= available - 1) {
-            config.setMaxMemory((int) (suggestedMax * 1024));
-        }
     }
 
     /**
@@ -173,7 +155,9 @@ public final class Launcher {
     }
 
     public LoginService getLoginService(UserType type) {
-        if (type == UserType.MICROSOFT) {
+        if (type == UserType.OFFLINE) {
+            return new OfflineLoginService();
+        } else if (type == UserType.MICROSOFT) {
             return getMicrosoftLogin();
         } else {
             return getYggdrasil();
@@ -187,6 +171,15 @@ public final class Launcher {
      */
     public File getInstancesDir() {
         return new File(getBaseDir(), "instances");
+    }
+
+    /**
+     * Get the directory for cached Java agents extracted from the launcher.
+     *
+     * @return the agents directory
+     */
+    public File getAgentsDir() {
+        return new File(getBaseDir(), "agents");
     }
 
     /**
@@ -205,6 +198,21 @@ public final class Launcher {
      */
     public File getInstallerDir() {
         return new File(getTemporaryDir(), "install");
+    }
+
+    /**
+     * Get the number of simultaneous file downloads.
+     *
+     * @return configured thread count
+     */
+    public int getDownloadThreads() {
+        String value = getProperties().getProperty("downloadThreads", "32");
+        try {
+            return Math.max(1, Math.min(128, Integer.parseInt(value)));
+        } catch (NumberFormatException e) {
+            log.log(Level.WARNING, "Invalid downloadThreads value: " + value);
+            return 32;
+        }
     }
 
     /**
@@ -331,10 +339,28 @@ public final class Launcher {
      * @return the news URL
      */
     public URL getNewsURL() {
+        return getNewsURL(null);
+    }
+
+    /**
+     * Get the news URL for an instance.
+     *
+     * @param instance the instance, or null if no instance is selected
+     * @return the news URL
+     */
+    public URL getNewsURL(Instance instance) {
         try {
+            String version = URLEncoder.encode(getVersion(), "UTF-8");
+            String modpackSlug = instance != null ? Strings.nullToEmpty(instance.getName()) : "";
+            String newsUrl = getProperties().getProperty("newsUrl");
+            if (instance != null && instance.getNewsUrl() != null) {
+                newsUrl = instance.getNewsUrl();
+            }
+
             return HttpRequest.url(
-                    String.format(getProperties().getProperty("newsUrl"),
-                            URLEncoder.encode(getVersion(), "UTF-8")));
+                    String.format(newsUrl,
+                            version,
+                            URLEncoder.encode(modpackSlug, "UTF-8")));
         } catch (UnsupportedEncodingException e) {
             throw new RuntimeException(e);
         }
@@ -409,6 +435,27 @@ public final class Launcher {
     }
 
     /**
+     * Resolve the launcher base directory from command line arguments.
+     *
+     * @param args the arguments
+     * @return the base directory
+     * @throws ParameterException thrown on a bad parameter
+     */
+    public static File resolveBaseDirFromArguments(String[] args) throws ParameterException {
+        LauncherArguments options = new LauncherArguments();
+        new JCommander(options).parse(args);
+        return resolveBaseDirFromArguments(options);
+    }
+
+    private static File resolveBaseDirFromArguments(LauncherArguments options) {
+        File dir = options.getDir();
+        if (dir != null) {
+            return dir.getAbsoluteFile();
+        }
+        return new File("").getAbsoluteFile();
+    }
+
+    /**
      * Create a new launcher from arguments.
      *
      * @param args the arguments
@@ -423,12 +470,10 @@ public final class Launcher {
         Integer bsVersion = options.getBootstrapVersion();
         log.info(bsVersion != null ? "Bootstrap version " + bsVersion + " detected" : "Not bootstrapped");
 
-        File dir = options.getDir();
-        if (dir != null) {
-            dir = dir.getAbsoluteFile();
+        File dir = resolveBaseDirFromArguments(options);
+        if (options.getDir() != null) {
             log.info("Using given base directory " + dir.getAbsolutePath());
         } else {
-            dir = new File("").getAbsoluteFile();
             log.info("Using current directory " + dir.getAbsolutePath());
         }
 
@@ -440,6 +485,7 @@ public final class Launcher {
      */
     public static void setupLogger() {
         SimpleLogFormatter.configureGlobalLogger();
+        LogBuffer.init();
     }
 
     /**
@@ -448,7 +494,15 @@ public final class Launcher {
      * @param args args
      */
     public static void main(final String[] args) {
+        // Empty value skips .accessibility.properties; the runtime has no AccessBridge.
+        if (System.getProperty("javax.accessibility.assistive_technologies") == null) {
+            System.setProperty("javax.accessibility.assistive_technologies", "");
+        }
+
         setupLogger();
+        BrowserBootstrap.prepare(args);
+        WindowsAppIdentity.applyIfPresent();
+        BrowserBootstrap.configureSwing();
 
         SwingUtilities.invokeLater(new Runnable() {
             @Override
@@ -456,7 +510,7 @@ public final class Launcher {
                 try {
                     Launcher launcher = createFromArguments(args);
                     SwingHelper.setSwingProperties(tr("launcher.appTitle", launcher.getVersion()));
-                    UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
+                    LauncherLookAndFeel.install(launcher.getConfig().getThemeMode());
                     launcher.showLauncherWindow();
                 } catch (Throwable t) {
                     log.log(Level.WARNING, "Load failure", t);
@@ -465,7 +519,6 @@ public final class Launcher {
                 }
             }
         });
-
     }
 
 }

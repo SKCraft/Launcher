@@ -33,8 +33,12 @@ public class ManifestEntryTableModel extends AbstractTableModel {
             case 3:
                 return "Priority";
             case 4:
-                return "Location";
+                return "News URL";
             case 5:
+                return "Icon URL";
+            case 6:
+                return "Location";
+            case 7:
                 return "Game Keys";
             default:
                 return null;
@@ -56,10 +60,15 @@ public class ManifestEntryTableModel extends AbstractTableModel {
                 return String.class;
             case 5:
                 return String.class;
+            case 6:
+                return String.class;
+            case 7:
+                return String.class;
             default:
                 return null;
         }
     }
+
     @Override
     public void setValueAt(Object value, int rowIndex, int columnIndex) {
         switch (columnIndex) {
@@ -88,7 +97,7 @@ public class ManifestEntryTableModel extends AbstractTableModel {
 
     @Override
     public int getColumnCount() {
-        return 6;
+        return 8;
     }
 
     @Override
@@ -110,8 +119,12 @@ public class ManifestEntryTableModel extends AbstractTableModel {
             case 3:
                 return entry.getManifestInfo().getPriority();
             case 4:
-                return entry.getManifestInfo().getLocation();
+                return entry.getManifestInfo().getNewsUrl();
             case 5:
+                return entry.getManifestInfo().getIconUrl();
+            case 6:
+                return entry.getManifestInfo().getLocation();
+            case 7:
                 List<String> gameKeys = entry.getGameKeys();
                 return gameKeys != null ? GAME_KEY_JOINER.join(gameKeys) : "";
             default:

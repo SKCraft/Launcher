@@ -1,30 +1,188 @@
 plugins {
     id 'application'
-    id "com.github.johnrengelman.shadow"
+    id 'com.gradleup.shadow'
     id 'io.freefair.lombok'
 }
 
+configurations {
+    windowsSigning
+    compileOnly.extendsFrom windowsSigning
+}
+
+def bootstrapProperties = new Properties()
+file('src/main/resources/com/skcraft/launcher/bootstrap.properties').withInputStream {
+    bootstrapProperties.load(it)
+}
+
+def trimAppName = { String value ->
+    def trimmed = value?.trim()
+    trimmed ?: project.name
+}
+
+def sanitizeInstallDirName = { String value ->
+    def sanitized = value.replaceAll(/[^A-Za-z0-9_-]/, '')
+    sanitized ?: project.name
+}
+
+def resolvePackageAppName = { String platformKey ->
+    trimAppName((project.findProperty('appName')
+        ?: bootstrapProperties.getProperty(platformKey)
+        ?: bootstrapProperties.getProperty('packageAppName', project.name)).toString())
+}
+
+ext.installerVersion = project.version.toString().replaceAll('-SNAPSHOT', '')
+ext.packageAppNameWindows = resolvePackageAppName('packageAppNameWindows')
+ext.packageAppNameMac = resolvePackageAppName('packageAppNameMac')
+ext.packageAppNameLinux = resolvePackageAppName('packageAppNameLinux')
+ext.installDirNameWindows = sanitizeInstallDirName((project.findProperty('installDirName') ?: project.ext.packageAppNameWindows).toString())
+ext.installDirNameLinux = sanitizeInstallDirName((project.findProperty('installDirName') ?: project.ext.packageAppNameLinux).toString())
+def installBaseDirOverride = project.findProperty('installBaseDir')
+def configuredInstallBaseDir = installBaseDirOverride ?: bootstrapProperties.getProperty('installBaseDirWindows')
+if (configuredInstallBaseDir == null || configuredInstallBaseDir.toString().trim().isEmpty()) {
+    throw new GradleException('Missing required bootstrap property: installBaseDirWindows')
+}
+ext.installBaseDirWindows = configuredInstallBaseDir.toString().trim()
+
+apply from: rootProject.file('gradle/browser-runtime.gradle')
+apply from: 'installer/assemble-runtime.gradle'
+
 application {
-    mainClassName = "com.skcraft.launcher.Bootstrap"
+    mainClass = "com.skcraft.launcher.Bootstrap"
+}
+
+tasks.named('run', JavaExec) {
+    if (installBaseDirOverride != null) {
+        systemProperty 'com.skcraft.launcher.installBaseDir', installBaseDirOverride.toString().trim()
+    }
 }
 
 dependencies {
     implementation 'com.googlecode.json-simple:json-simple:1.1.1'
     implementation 'javax.xml.bind:jaxb-api:2.3.1'
+    windowsSigning 'net.jsign:jsign-core:7.5'
+    windowsSigning 'com.azure:azure-identity:1.18.4'
 }
 
 processResources {
-    filesMatching('**/*.properties') {
-        filter {
-            it.replace('${project.version}', project.version)
-        }
+    dependsOn ':launcher:processResources'
+
+    from(project(':launcher').layout.buildDirectory.dir('resources/main')) {
+        include 'com/skcraft/launcher/launcher.properties'
     }
 }
 
-shadowJar {
-    archiveClassifier.set("")
+tasks.register('packageWindows', JavaExec) {
+    group = 'distribution'
+    description = 'Build Windows Setup.exe (NSIS) and portable ZIP via Java packager.'
+    dependsOn tasks.named('createWindowsLauncher')
+
+    doFirst {
+        if (!System.getProperty('os.name').toLowerCase(Locale.ROOT).contains('win')) {
+            throw new GradleException('packageWindows must be run on Windows.')
+        }
+        [
+            windowsSignAzureEndpoint: 'WINDOWS_SIGN_AZURE_ENDPOINT',
+            windowsSignAzureAccount: 'WINDOWS_SIGN_AZURE_ACCOUNT',
+            windowsSignAzureProfile: 'WINDOWS_SIGN_AZURE_PROFILE',
+            windowsSignAzureToken: 'WINDOWS_SIGN_AZURE_TOKEN'
+        ].each { propertyName, environmentName ->
+            if (project.hasProperty(propertyName)) {
+                environment environmentName, project.property(propertyName).toString()
+            }
+        }
+        def azureCliWbin = new File(System.getenv('ProgramFiles') ?: 'C:\\Program Files',
+                'Microsoft SDKs\\Azure\\CLI2\\wbin')
+        if (azureCliWbin.isDirectory()) {
+            def path = System.getenv('PATH') ?: ''
+            environment 'PATH', azureCliWbin.absolutePath + File.pathSeparator + path
+        }
+    }
+
+    classpath = sourceSets.main.runtimeClasspath + configurations.windowsSigning
+    mainClass = 'com.skcraft.launcher.installer.InstallerPackager'
+    args 'windows',
+            projectDir.absolutePath,
+            project.ext.installerVersion,
+            project.ext.packageAppNameWindows,
+            project.ext.installDirNameWindows,
+            project.ext.installBaseDirWindows
 }
 
-build {
-    dependsOn(shadowJar)
+tasks.register('packageLinux', JavaExec) {
+    group = 'distribution'
+    description = 'Build Linux AppImage, Flatpak, and DEB package via Java packager.'
+    dependsOn tasks.named('assembleAppImage')
+
+    doFirst {
+        if (!System.getProperty('os.name').toLowerCase(Locale.ROOT).contains('linux')) {
+            throw new GradleException('packageLinux must be run on Linux.')
+        }
+    }
+
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.skcraft.launcher.installer.InstallerPackager'
+    args 'linux',
+            projectDir.absolutePath,
+            project.ext.installerVersion,
+            project.ext.packageAppNameLinux,
+            project.ext.installDirNameLinux.toLowerCase(Locale.ROOT)
+}
+
+tasks.register('packageLinuxWsl', JavaExec) {
+    group = 'distribution'
+    description = 'Build Linux AppImage, Flatpak, and DEB from Windows via WSL using Java packager.'
+    dependsOn tasks.named('shadowJar'), project(':launcher').tasks.named('shadowJar')
+    mustRunAfter tasks.named('packageWindows')
+
+    doFirst {
+        if (!System.getProperty('os.name').toLowerCase(Locale.ROOT).contains('win')) {
+            throw new GradleException('packageLinuxWsl must be run on Windows.')
+        }
+    }
+
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.skcraft.launcher.installer.InstallerPackager'
+    args 'wsl-linux',
+            rootProject.projectDir.absolutePath,
+            project.ext.installerVersion,
+            project.ext.packageAppNameLinux,
+            project.ext.installDirNameLinux.toLowerCase(Locale.ROOT),
+            (findProperty('wslDistro') ?: '').toString()
+}
+
+tasks.register('packageMac', JavaExec) {
+    group = 'distribution'
+    description = 'Build macOS DMG and PKG via Java packager.'
+    dependsOn tasks.named('assembleAppImage')
+
+    doFirst {
+        if (!System.getProperty('os.name').toLowerCase(Locale.ROOT).contains('mac')) {
+            throw new GradleException('packageMac must be run on macOS.')
+        }
+    }
+
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.skcraft.launcher.installer.InstallerPackager'
+    args 'mac',
+            projectDir.absolutePath,
+            project.ext.installerVersion,
+            project.ext.packageAppNameMac
+}
+
+tasks.register('package') {
+    group = 'distribution'
+    description = 'Build native installer for the current platform.'
+
+    def hostOs = System.getProperty('os.name').toLowerCase(Locale.ROOT)
+    if (hostOs.contains('win')) {
+        dependsOn tasks.named('packageWindows')
+    } else if (hostOs.contains('mac')) {
+        dependsOn tasks.named('packageMac')
+    } else if (hostOs.contains('linux')) {
+        dependsOn tasks.named('packageLinux')
+    } else {
+        doFirst {
+            throw new GradleException('Unsupported OS for packaging.')
+        }
+    }
 }

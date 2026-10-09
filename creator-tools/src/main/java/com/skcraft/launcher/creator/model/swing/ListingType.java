@@ -34,7 +34,7 @@ public enum ListingType {
             return Persistence.writeValueAsString(list, Persistence.L2F_LIST_PRETTY_PRINTER);
         }
     },
-    PHP("packages.php (requires PHP on web server) ", true, "packages.php") {
+    PHP("packages.php (requires PHP on web server)", true, "packages.php") {
         @Override
         public String generate(List<ManifestEntry> entries) throws IOException {
             StringBuilder builder = new StringBuilder();
@@ -58,6 +58,12 @@ public enum ListingType {
                 builder.append("    'version' => '").append(escape(info.getVersion())).append("',\r\n");
                 builder.append("    'priority' => ").append(info.getPriority()).append(",\r\n");
                 builder.append("    'location' => '").append(escape(info.getLocation())).append("',\r\n");
+                if (info.getNewsUrl() != null) {
+                    builder.append("    'newsUrl' => '").append(escape(info.getNewsUrl())).append("',\r\n");
+                }
+                if (info.getIconUrl() != null) {
+                    builder.append("    'iconUrl' => '").append(escape(info.getIconUrl())).append("',\r\n");
+                }
                 builder.append(");\r\n\r\n");
             }
 

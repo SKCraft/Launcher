@@ -7,11 +7,9 @@
 package com.skcraft.launcher.bootstrap;
 
 import lombok.NonNull;
-import lombok.extern.java.Log;
 
 import javax.imageio.ImageIO;
 import javax.swing.*;
-import javax.swing.text.JTextComponent;
 import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
@@ -27,10 +25,21 @@ import static com.skcraft.launcher.bootstrap.SharedLocale.tr;
 /**
  * Swing utility methods.
  */
-@Log
 public final class SwingHelper {
 
     private SwingHelper() {
+    }
+
+    private static Font getDetailsTextFont() {
+        Font baseFont = UIManager.getFont("TextArea.font");
+        if (baseFont == null) {
+            baseFont = UIManager.getFont("Label.font");
+        }
+        if (baseFont == null) {
+            return new Font(Font.MONOSPACED, Font.PLAIN, 12);
+        }
+        return new Font(Font.MONOSPACED, Font.PLAIN, baseFont.getSize())
+                .deriveFont(Math.max(11f, baseFont.getSize2D() - 1f));
     }
 
     public static String htmlEscape(String str) {
@@ -40,7 +49,7 @@ public final class SwingHelper {
     }
 
     /**
-     * Shows an popup error dialog, with potential extra details shown either immediately
+     * Shows a popup error dialog, with potential extra details shown either immediately
      * or available on the dialog.
      *
      * @param parentComponent the frame from which the dialog is displayed, otherwise
@@ -55,7 +64,7 @@ public final class SwingHelper {
     }
 
     /**
-     * Shows an popup error dialog, with potential extra details shown either immediately
+     * Shows a popup error dialog, with potential extra details shown either immediately
      * or available on the dialog.
      *
      * @param parentComponent the frame from which the dialog is displayed, otherwise
@@ -116,10 +125,10 @@ public final class SwingHelper {
             if (detailsText != null) {
                 JTextArea textArea = new JTextArea(tr("errorDialog.reportError") + "\n\n" + detailsText);
                 JLabel tempLabel = new JLabel();
-                textArea.setFont(tempLabel.getFont());
+                textArea.setFont(getDetailsTextFont());
                 textArea.setBackground(tempLabel.getBackground());
                 textArea.setTabSize(2);
-                textArea.setEditable(false);;
+                textArea.setEditable(false);
 
                 JScrollPane scrollPane = new JScrollPane(textArea);
                 scrollPane.setPreferredSize(new Dimension(350, 120));
@@ -203,25 +212,6 @@ public final class SwingHelper {
         if (image != null) {
             frame.setIconImage(image);
         }
-    }
-
-    /**
-     * Focus a component.
-     *
-     * <p>The focus call happens in {@link javax.swing.SwingUtilities#invokeLater(Runnable)}.</p>
-     * 
-     * @param component the component
-     */
-    public static void focusLater(@NonNull final Component component) {
-        SwingUtilities.invokeLater(new Runnable() {
-            @Override
-            public void run() {
-                if (component instanceof JTextComponent) {
-                    ((JTextComponent) component).selectAll();
-                }
-                component.requestFocusInWindow();
-            }
-        });
     }
 
 }

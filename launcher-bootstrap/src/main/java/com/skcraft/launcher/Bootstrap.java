@@ -7,17 +7,16 @@
 package com.skcraft.launcher;
 
 import com.skcraft.launcher.bootstrap.*;
+import com.skcraft.launcher.bootstrap.platform.PlatformSupport;
 import lombok.Getter;
 import lombok.extern.java.Log;
 
 import javax.swing.*;
-import javax.swing.filechooser.FileSystemView;
 import java.io.File;
 import java.io.FileFilter;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.net.MalformedURLException;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.*;
@@ -30,19 +29,28 @@ public class Bootstrap {
 
     private static final int BOOTSTRAP_VERSION = 1;
 
-    @Getter private final File baseDir;
-    @Getter private final boolean portable;
-    @Getter private final File binariesDir;
-    @Getter private final Properties properties;
+    @Getter
+    private final File baseDir;
+    @Getter
+    private final File binariesDir;
+    @Getter
+    private final Properties properties;
     private final String[] originalArgs;
 
     public static void main(String[] args) throws Throwable {
+        // Empty value skips .accessibility.properties; the runtime has no AccessBridge.
+        if (System.getProperty("javax.accessibility.assistive_technologies") == null) {
+            System.setProperty("javax.accessibility.assistive_technologies", "");
+        }
+
+        // Must run before any UI so the process matches Start Menu shortcut identity.
+        applyAppIdentity();
+
         SimpleLogFormatter.configureGlobalLogger();
+        BootstrapFileLogging.init();
         SharedLocale.loadBundle("com.skcraft.launcher.lang.Bootstrap", Locale.getDefault());
 
-        boolean portable = isPortableMode();
-
-        Bootstrap bootstrap = new Bootstrap(portable, args);
+        Bootstrap bootstrap = new Bootstrap(args);
         try {
             bootstrap.cleanup();
             bootstrap.launch();
@@ -53,13 +61,24 @@ public class Bootstrap {
         }
     }
 
-    public Bootstrap(boolean portable, String[] args) throws IOException {
-        this.properties = BootstrapUtils.loadProperties(Bootstrap.class, "bootstrap.properties");
+    private static void applyAppIdentity() {
+        try {
+            PlatformSupport.INSTANCE.applyAppIdentity(Bootstrap.class);
+        } catch (Throwable t) {
+            log.log(Level.FINE, "Unable to apply platform app identity", t);
+        }
+    }
 
-        File baseDir = portable ? new File(".") : getUserLauncherDir();
+    public Bootstrap(String[] args) throws IOException {
+        this.properties = BootstrapUtils.loadProperties(
+                Bootstrap.class,
+                "bootstrap.properties",
+                "com.skcraft.launcher.bootstrap.propertiesFile");
+
+        File baseDir = BootstrapUtils.resolveDataDir(properties, Bootstrap.class);
 
         this.baseDir = baseDir;
-        this.portable = portable;
+        BootstrapFileLogging.attachFile(this.baseDir);
         this.binariesDir = new File(baseDir, "launcher");
         this.originalArgs = args;
 
@@ -82,6 +101,8 @@ public class Bootstrap {
     }
 
     public void launch() throws Throwable {
+        BundledSeed.copyIfNeeded(Bootstrap.class, baseDir.toPath(), binariesDir.toPath());
+
         File[] files = binariesDir.listFiles(new LauncherBinary.Filter());
         List<LauncherBinary> binaries = new ArrayList<LauncherBinary>();
 
@@ -92,23 +113,83 @@ public class Bootstrap {
             }
         }
 
-        if (!binaries.isEmpty()) {
+        refreshLauncherVersionFile(binaries);
+
+        if (binaries.isEmpty()) {
+            downloadAndLaunch(Collections.<LauncherBinary>emptyList());
+            return;
+        }
+
+        Collections.sort(binaries);
+
+        LauncherBinary currentBinary = findNewestExecutableBinary(binaries);
+        if (currentBinary == null) {
             launchExisting(binaries, true);
-        } else {
-            launchInitial();
+            return;
+        }
+
+        try {
+            String currentVersion = JarVersionReader.readVersion(currentBinary.getPath());
+            UpdateChecker.UpdateInfo updateInfo = new UpdateChecker(this).checkForUpdate(currentVersion);
+            if (updateInfo != null) {
+                log.info("Found launcher update " + updateInfo.getVersion() + "; downloading before launch.");
+                downloadAndLaunch(new Downloader(this, updateInfo.getUrl(), binaries));
+                return;
+            }
+        } catch (Throwable t) {
+            log.log(Level.WARNING, "Unable to perform bootstrap update check; launching local JAR.", t);
+        }
+
+        launchExisting(binaries, true);
+    }
+
+    private void downloadAndLaunch(List<LauncherBinary> existingBinaries) throws Exception {
+        Bootstrap.log.info("Downloading the launcher...");
+        downloadAndLaunch(new Downloader(this, existingBinaries));
+    }
+
+    private void downloadAndLaunch(Downloader downloader) throws Exception {
+        Thread thread = new Thread(downloader);
+        thread.start();
+        thread.join();
+
+        List<LauncherBinary> binaries = downloader.getBinaries();
+        if (binaries != null && !binaries.isEmpty()) {
+            launchExisting(binaries, false);
         }
     }
 
-    public void launchInitial() throws Exception {
-        Bootstrap.log.info("Downloading the launcher...");
-        Thread thread = new Thread(new Downloader(this));
-        thread.start();
+    private void refreshLauncherVersionFile(List<LauncherBinary> binaries) {
+        LauncherBinary newest = findNewestExecutableBinary(binaries);
+        if (newest == null) {
+            return;
+        }
+
+        try {
+            BootstrapUtils.writeLauncherVersionFile(newest.getPath());
+        } catch (Throwable t) {
+            log.log(Level.WARNING, "Unable to write launcher.version sidecar.", t);
+        }
+    }
+
+    private LauncherBinary findNewestExecutableBinary(List<LauncherBinary> binaries) {
+        for (LauncherBinary binary : binaries) {
+            try {
+                binary.getExecutableJar();
+                return binary;
+            } catch (LauncherBinary.PackedJarException e) {
+                log.log(Level.WARNING, "Skipping packed launcher binary " + binary.getPath(), e);
+            }
+        }
+
+        return null;
     }
 
     public void launchExisting(List<LauncherBinary> binaries, boolean redownload) throws Exception {
         Collections.sort(binaries);
         LauncherBinary working = null;
         Class<?> clazz = null;
+        Throwable lastFailure = null;
 
         for (LauncherBinary binary : binaries) {
             File testFile = binary.getPath();
@@ -120,6 +201,7 @@ public class Bootstrap {
                 working = binary;
                 break;
             } catch (Throwable t) {
+                lastFailure = t;
                 Bootstrap.log.log(Level.WARNING, "Failed to load " + testFile.getAbsoluteFile(), t);
             }
         }
@@ -135,31 +217,27 @@ public class Bootstrap {
             execute(clazz);
         } else {
             if (redownload) {
-                launchInitial();
+                downloadAndLaunch(binaries);
+            } else if (lastFailure != null) {
+                String message = lastFailure.getMessage();
+                if (message == null || message.trim().isEmpty()) {
+                    message = "Failed to find launchable .jar";
+                }
+                throw new IOException(message, lastFailure);
             } else {
                 throw new IOException("Failed to find launchable .jar");
             }
         }
     }
 
-    public void execute(Class<?> clazz) throws InvocationTargetException, IllegalAccessException, NoSuchMethodException {
+    public void execute(Class<?> clazz)
+            throws InvocationTargetException, IllegalAccessException, NoSuchMethodException {
         Method method = clazz.getDeclaredMethod("main", String[].class);
-        String[] launcherArgs;
-
-        if (portable) {
-            launcherArgs = new String[] {
-                    "--portable",
-                    "--dir",
-                    baseDir.getAbsolutePath(),
-                    "--bootstrap-version",
-                    String.valueOf(BOOTSTRAP_VERSION) };
-        } else {
-            launcherArgs = new String[] {
-                    "--dir",
-                    baseDir.getAbsolutePath(),
-                    "--bootstrap-version",
-                    String.valueOf(BOOTSTRAP_VERSION)  };
-        }
+        String[] launcherArgs = new String[] {
+                "--dir",
+                baseDir.getAbsolutePath(),
+                "--bootstrap-version",
+                String.valueOf(BOOTSTRAP_VERSION) };
 
         String[] args = new String[originalArgs.length + launcherArgs.length];
         System.arraycopy(launcherArgs, 0, args, 0, launcherArgs.length);
@@ -167,13 +245,49 @@ public class Bootstrap {
 
         log.info("Launching with arguments " + Arrays.toString(args));
 
-        method.invoke(null, new Object[] { args });
+        Thread thread = Thread.currentThread();
+        ClassLoader previous = thread.getContextClassLoader();
+        thread.setContextClassLoader(clazz.getClassLoader());
+        try {
+            method.invoke(null, new Object[] { args });
+        } finally {
+            thread.setContextClassLoader(previous);
+        }
     }
 
-    public Class<?> load(File jarFile) throws MalformedURLException, ClassNotFoundException {
-        URL[] urls = new URL[] { jarFile.toURI().toURL() };
-        URLClassLoader child = new URLClassLoader(urls, this.getClass().getClassLoader());
+    public String resolveSelfUpdateUrl() throws IOException {
+        File[] files = binariesDir.listFiles(new LauncherBinary.Filter());
+        if (files != null && files.length > 0) {
+            List<LauncherBinary> binaries = new ArrayList<LauncherBinary>();
+            for (File file : files) {
+                binaries.add(new LauncherBinary(file));
+            }
+            Collections.sort(binaries);
+
+            for (LauncherBinary binary : binaries) {
+                try {
+                    return JarVersionReader.readSelfUpdateUrl(binary.getPath());
+                } catch (IOException e) {
+                    log.log(Level.WARNING, "Unable to read self-update URL from " + binary.getPath(), e);
+                }
+            }
+        }
+
+        return JarVersionReader.readSelfUpdateUrlFromClasspath(Bootstrap.class);
+    }
+
+    public Class<?> load(File jarFile) throws Exception {
+        URL launcherUrl = jarFile.toURI().toURL();
+        URL[] urls = new URL[] { launcherUrl };
+        URLClassLoader child = new URLClassLoader(urls, ClassLoader.getPlatformClassLoader());
         Class<?> clazz = Class.forName(getProperties().getProperty("launcherClass"), true, child);
+
+        String expectedUrl = resolveSelfUpdateUrl();
+        String actualUrl = JarVersionReader.readSelfUpdateUrl(jarFile);
+        if (!Objects.equals(expectedUrl, actualUrl)) {
+            throw new Exception("Self-update URL does not match expected self-update URL");
+        }
+
         return clazz;
     }
 
@@ -183,37 +297,4 @@ public class Bootstrap {
         } catch (Throwable e) {
         }
     }
-
-    private static File getFileChooseDefaultDir() {
-        JFileChooser chooser = new JFileChooser();
-        FileSystemView fsv = chooser.getFileSystemView();
-        return fsv.getDefaultDirectory();
-    }
-
-    private File getUserLauncherDir() {
-        String osName = System.getProperty("os.name").toLowerCase();
-        if (osName.contains("win")) {
-            return new File(getFileChooseDefaultDir(), getProperties().getProperty("homeFolderWindows"));
-        }
-
-        File dotFolder = new File(System.getProperty("user.home"), getProperties().getProperty("homeFolder"));
-        String xdgFolderName = getProperties().getProperty("homeFolderLinux");
-
-        if (osName.contains("linux") && !dotFolder.exists() && xdgFolderName != null && !xdgFolderName.isEmpty()) {
-            String xdgDataHome = System.getenv("XDG_DATA_HOME");
-            if (xdgDataHome.isEmpty()) {
-                xdgDataHome = System.getProperty("user.home") + "/.local/share";
-            }
-
-            return new File(xdgDataHome, xdgFolderName);
-        }
-
-        return dotFolder;
-    }
-
-    private static boolean isPortableMode() {
-        return new File("portable.txt").exists();
-    }
-
-
 }

@@ -117,6 +117,9 @@ pom.xml.next
 release.properties
 
 
+### Flatpak ###
+.flatpak-builder/
+
 ### Gradle ###
 .gradle
 build/
@@ -156,3 +159,4 @@ $RECYCLE.BIN/
 /versions
 /accounts.dat
 /config.json
+/run

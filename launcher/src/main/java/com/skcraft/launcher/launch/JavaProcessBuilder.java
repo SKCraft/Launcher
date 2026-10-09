@@ -7,6 +7,8 @@
 package com.skcraft.launcher.launch;
 
 import com.skcraft.launcher.launch.runtime.JavaRuntime;
+import com.skcraft.launcher.util.Environment;
+import com.skcraft.launcher.util.Platform;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.ToString;
@@ -31,12 +33,19 @@ public class JavaProcessBuilder {
     @Getter @Setter private JavaRuntime runtime;
     @Getter @Setter private int minMemory;
     @Getter @Setter private int maxMemory;
-    @Getter @Setter private int permGen;
 
     @Getter private final List<File> classPath = new ArrayList<File>();
+    private final List<String> launcherFlags = new ArrayList<String>();
     @Getter private final List<String> flags = new ArrayList<String>();
     @Getter private final List<String> args = new ArrayList<String>();
     @Getter @Setter private String mainClass;
+
+    /**
+     * Launcher-owned JVM flags, kept separate from user and modpack flags.
+     */
+    public List<String> getLauncherFlags() {
+        return launcherFlags;
+    }
 
     private File getJavaBinPath() throws IOException {
         File path = runtime.getDir().getAbsoluteFile();
@@ -44,7 +53,7 @@ public class JavaProcessBuilder {
         // Try the parent directory
         if (!path.exists()) {
             throw new IOException(
-                    "The configured Java runtime path '" + path + "' doesn't exist.");
+                    "The configured Game Runtime path '" + path + "' doesn't exist.");
         } else if (path.isFile()) {
             path = path.getParentFile();
         }
@@ -55,6 +64,24 @@ public class JavaProcessBuilder {
         }
 
         return path;
+    }
+
+    /**
+     * Prefer {@code javaw.exe} on Windows so the game has no console HWND for
+     * {@link GameWindowWatcher} to mistake as the client window.
+     */
+    static File resolveJavaExecutable(File binDir) {
+        if (Environment.detectPlatform() == Platform.WINDOWS) {
+            File javaw = new File(binDir, "javaw.exe");
+            if (javaw.isFile()) {
+                return javaw;
+            }
+            File javaExe = new File(binDir, "java.exe");
+            if (javaExe.isFile()) {
+                return javaExe;
+            }
+        }
+        return new File(binDir, "java");
     }
 
     public JavaProcessBuilder classPath(File file) {
@@ -88,12 +115,12 @@ public class JavaProcessBuilder {
         List<String> command = new ArrayList<String>();
 
         if (getRuntime() != null) {
-            File javaBinary = new File(getJavaBinPath(), "java");
-            command.add(javaBinary.getAbsolutePath());
+            command.add(resolveJavaExecutable(getJavaBinPath()).getAbsolutePath());
         } else {
             command.add("java");
         }
 
+        command.addAll(launcherFlags);
         command.addAll(flags);
 
         if (minMemory > 0) {
@@ -102,13 +129,6 @@ public class JavaProcessBuilder {
 
         if (maxMemory > 0) {
             command.add("-Xmx" + maxMemory + "M");
-        }
-
-        if (permGen > 0) {
-            // If we know the Java version, only add permsize for 7 or older
-            if (getRuntime() == null || getRuntime().getMajorVersion() < 8) {
-                command.add("-XX:MaxPermSize=" + permGen + "M");
-            }
         }
 
         command.add(mainClass);
@@ -129,7 +149,7 @@ public class JavaProcessBuilder {
         Matcher matcher = argsPattern.matcher(str);
         List<String> parts = new ArrayList<String>();
         while (matcher.find()) {
-            parts.add(matcher.group(1));
+            parts.add(matcher.group(1) != null ? matcher.group(1) : matcher.group(2));
         }
         return parts;
     }

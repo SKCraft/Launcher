@@ -1,13 +1,13 @@
 plugins {
     id 'application'
-    id "com.github.johnrengelman.shadow"
+    id 'com.gradleup.shadow'
     id 'io.freefair.lombok'
 }
 
 version = "2.1.0-SNAPSHOT"
 
 application {
-    mainClassName = "com.skcraft.launcher.creator.Creator"
+    mainClass = "com.skcraft.launcher.creator.Creator"
 }
 
 dependencies {
@@ -16,18 +16,10 @@ dependencies {
     implementation 'com.jidesoft:jide-oss:3.6.18'
 }
 
+
 processResources {
+    def projectVersion = project.version.toString()
     filesMatching('**/*.properties') {
-        filter {
-            it.replace('${project.version}', project.version)
-        }
+        filter { it.replace('${project.version}', projectVersion) }
     }
-}
-
-shadowJar {
-    archiveClassifier.set("")
-}
-
-build {
-    dependsOn(shadowJar)
 }

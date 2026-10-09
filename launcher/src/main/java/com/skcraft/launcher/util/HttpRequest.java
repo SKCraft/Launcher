@@ -9,6 +9,7 @@ package com.skcraft.launcher.util;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.skcraft.concurrency.ProgressObservable;
+import com.skcraft.launcher.util.download.DownloadRequestHandlers;
 import lombok.Data;
 import lombok.Getter;
 import lombok.extern.java.Log;
@@ -148,7 +149,9 @@ public class HttpRequest implements Closeable, ProgressObservable {
             conn.setRequestProperty("Range", String.format("bytes=%d-", resumeInfo.currentLength));
         }
 
-        for (Map.Entry<String, String> entry : headers.entrySet()) {
+        Map<String, String> requestHeaders = new HashMap<String, String>(headers);
+        DownloadRequestHandlers.prepare(url, requestHeaders);
+        for (Map.Entry<String, String> entry : requestHeaders.entrySet()) {
             conn.setRequestProperty(entry.getKey(), entry.getValue());
         }
 
@@ -208,6 +211,10 @@ public class HttpRequest implements Closeable, ProgressObservable {
         }
 
         close();
+        String failureMessage = DownloadRequestHandlers.explainFailure(url, responseCode);
+        if (failureMessage != null) {
+            throw new IOException(failureMessage);
+        }
         throw new IOException("Did not get expected response code, got " + responseCode + " for " + url);
     }
 
@@ -429,7 +436,16 @@ public class HttpRequest implements Closeable, ProgressObservable {
 
     @Override
     public void close() throws IOException {
-        if (conn != null) conn.disconnect();
+        if (inputStream != null) {
+            inputStream.close();
+            inputStream = null;
+            conn = null;
+        } else if (conn != null) {
+            // No response stream was acquired, so this connection cannot be
+            // returned to HttpURLConnection's keep-alive pool.
+            conn.disconnect();
+            conn = null;
+        }
     }
 
     /**
@@ -440,6 +456,55 @@ public class HttpRequest implements Closeable, ProgressObservable {
      */
     public static HttpRequest get(URL url) {
         return request("GET", url);
+    }
+
+    public static long fetchContentLength(URL url) throws IOException {
+        long length = fetchContentLength(url, "HEAD");
+        if (length >= 0) {
+            return length;
+        }
+        return fetchContentLength(url, "GET");
+    }
+
+    private static long fetchContentLength(URL url, String method) throws IOException {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Java) SKMCLauncher");
+            Map<String, String> requestHeaders = new HashMap<String, String>();
+            DownloadRequestHandlers.prepare(url, requestHeaders);
+            for (Map.Entry<String, String> entry : requestHeaders.entrySet()) {
+                conn.setRequestProperty(entry.getKey(), entry.getValue());
+            }
+            conn.setInstanceFollowRedirects(true);
+            conn.setUseCaches(false);
+            conn.setReadTimeout(READ_TIMEOUT);
+            conn.setRequestMethod(method);
+            conn.connect();
+
+            int responseCode = conn.getResponseCode();
+            if (responseCode >= 400) {
+                return -1;
+            }
+
+            long length = conn.getContentLengthLong();
+            if (length >= 0) {
+                return length;
+            }
+
+            String header = conn.getHeaderField("Content-Length");
+            if (header != null) {
+                try {
+                    return Long.parseLong(header);
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            return -1;
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
     }
 
     /**

@@ -1,13 +1,26 @@
 plugins {
     id 'application'
     id 'java-library'
-    id "com.github.johnrengelman.shadow"
+    id 'com.gradleup.shadow'
     id 'io.freefair.lombok'
 }
 
 application {
-    mainClassName = "com.skcraft.launcher.Launcher"
+    mainClass = "com.skcraft.launcher.Launcher"
 }
+
+apply from: rootProject.file('gradle/browser-runtime.gradle')
+
+configureLauncherBrowser()
+
+evaluationDependsOn(':launcher-agent')
+def launcherAgentJar = project(':launcher-agent').tasks.named('shadowJar')
+
+// Shadow explodes nested .jar resources; embed as .bin.
+def embeddedAgents = [
+    'skcraft-launcher-agent.bin': { launcherAgentJar.get().archiveFile.get().asFile },
+    'creeperhost-log4jpatcher.bin': file('third-party/Log4jPatcher-1.0.1.jar'),
+]
 
 dependencies {
     api 'javax.xml.bind:jaxb-api:2.3.1'
@@ -16,25 +29,39 @@ dependencies {
     api 'commons-io:commons-io:1.2'
     api 'com.google.guava:guava:15.0'
     api 'com.beust:jcommander:1.82'
-    api 'com.miglayout:miglayout:3.7.4'
+    api 'com.miglayout:miglayout-swing:11.4.3'
     api 'com.google.code.findbugs:jsr305:3.0.2'
 
     implementation 'com.googlecode.plist:dd-plist:1.23'
     implementation 'net.java.dev.jna:jna-platform:5.11.0'
-}
-
-processResources {
-    filesMatching('**/*.properties') {
-        filter {
-            it.replace('${project.version}', project.version)
-        }
-    }
+    implementation 'com.google.zxing:core:3.5.3'
+    implementation 'com.formdev:flatlaf:3.7.1'
 }
 
 shadowJar {
-    archiveClassifier.set("")
+    minimize {
+        exclude(dependency('com.formdev:flatlaf:.*'))
+        exclude(dependency('ca.weblite:webview:.*'))
+        exclude(dependency('net.java.dev.jna:jna:.*'))
+        exclude(dependency('net.java.dev.jna:jna-platform:.*'))
+    }
+    exclude 'module-info.class'
+    exclude 'windows_*/**'
+    exclude 'linux_*/**'
+    exclude 'osx_*/**'
 }
 
-build {
-    dependsOn(shadowJar)
+processResources {
+    dependsOn launcherAgentJar
+    embeddedAgents.each { name, source ->
+        from(source) {
+            into 'com/skcraft/launcher/agents'
+            rename { name }
+        }
+    }
+
+    def projectVersion = project.version.toString()
+    filesMatching('**/*.properties') {
+        filter { it.replace('${project.version}', projectVersion) }
+    }
 }

@@ -21,6 +21,7 @@ import com.skcraft.launcher.Launcher;
 import com.skcraft.launcher.LauncherUtils;
 import com.skcraft.launcher.builder.loaders.*;
 import com.skcraft.launcher.model.loader.BasicInstallProfile;
+import com.skcraft.launcher.model.minecraft.JavaVersion;
 import com.skcraft.launcher.model.minecraft.Library;
 import com.skcraft.launcher.model.minecraft.ReleaseList;
 import com.skcraft.launcher.model.minecraft.Version;
@@ -57,6 +58,7 @@ public class PackageBuilder {
     private ObjectWriter writer;
     private final Manifest manifest;
     private final PropertiesApplicator applicator;
+    private BuilderConfig config;
     @Getter
     private boolean prettyPrint = false;
 
@@ -198,6 +200,11 @@ public class PackageBuilder {
         logSection("Downloading libraries...");
 
         for (Library library : Iterables.concat(loaderLibraries, installerLibraries)) {
+            if (library.isGenerated()) {
+                log.info("Skipping generated library " + library.getName());
+                continue;
+            }
+
             library.ensureDownloadsExist();
 
             for (Library.Artifact artifact : library.getDownloads().getAllArtifacts()) {
@@ -277,21 +284,15 @@ public class PackageBuilder {
     }
 
     private boolean tryFetchLibrary(Library library, URL url, File outputPath)
-            throws IOException {
+            throws IOException, InterruptedException {
         File tempFile = File.createTempFile("launcherlib", null);
 
-        Closer closer = Closer.create();
         try {
             log.info("Reading library " + library.getName() + " from " + url.toString());
-            InputStream stream = closer.register(url.openStream());
-            stream = closer.register(new BufferedInputStream(stream));
-
-            ByteStreams.copy(stream, closer.register(new FileOutputStream(tempFile)));
+            HttpRequest.get(url).execute().expectResponseCode(200).saveContent(tempFile);
         } catch (IOException e) {
             log.info("Could not get file from " + url + ": " + e.getMessage());
             return false;
-        } finally {
-            closer.close();
         }
 
         writeLibraryToFile(outputPath, tempFile, Collections.<Compressor>emptyList());
@@ -320,6 +321,7 @@ public class PackageBuilder {
     public void readConfig(File path) throws IOException {
         if (path != null) {
             BuilderConfig config = read(path, BuilderConfig.class);
+            this.config = config;
             config.update(manifest);
             config.registerProperties(applicator);
         }
@@ -353,6 +355,21 @@ public class PackageBuilder {
 
             manifest.setVersionManifest(versionManifest);
         }
+
+        applyJavaVersionOverride();
+    }
+
+    private void applyJavaVersionOverride() {
+        if (config == null || config.getJavaVersion() == null || manifest.getVersionManifest() == null) {
+            return;
+        }
+
+        JavaVersion javaVersion = config.getJavaVersion();
+        if (emptyToNull(javaVersion.getComponent()) == null || javaVersion.getMajorVersion() <= 0) {
+            return;
+        }
+
+        manifest.getVersionManifest().setJavaVersion(javaVersion);
     }
 
     public void writeManifest(@NonNull File path) throws IOException {
@@ -380,13 +397,11 @@ public class PackageBuilder {
     private <V> V read(File path, Class<V> clazz) throws IOException {
         try {
             if (path == null) {
-                return clazz.newInstance();
+                return clazz.getDeclaredConstructor().newInstance();
             } else {
                 return mapper.readValue(path, clazz);
             }
-        } catch (InstantiationException e) {
-            throw new IOException("Failed to create " + clazz.getCanonicalName(), e);
-        } catch (IllegalAccessException e) {
+        } catch (ReflectiveOperationException e) {
             throw new IOException("Failed to create " + clazz.getCanonicalName(), e);
         }
     }

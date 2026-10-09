@@ -1,6 +1,6 @@
 plugins {
-    id "com.github.johnrengelman.shadow" version "7.1.2"
-    id 'io.freefair.lombok' version '5.3.0'
+    id "com.gradleup.shadow" version "8.3.6"
+    id 'io.freefair.lombok' version '8.13.1'
 }
 
 println """
@@ -19,7 +19,7 @@ subprojects {
 
     java {
         toolchain {
-            languageVersion.set(JavaLanguageVersion.of(8))
+            languageVersion.set(JavaLanguageVersion.of(17))
         }
     }
 
@@ -28,7 +28,6 @@ subprojects {
     }
 
     if (JavaVersion.current().isJava8Compatible()) {
-        // Java 8 turns on doclint which we fail
         tasks.withType(Javadoc) {
             options.addStringOption('Xdoclint:none', '-quiet')
         }
@@ -39,37 +38,15 @@ subprojects {
         workingDir.mkdirs()
     }
 
-    // Work around gradle shadow bug
-    // see https://github.com/johnrengelman/shadow/issues/713
-    afterEvaluate {
-        startScripts {
-            dependsOn(shadowJar)
-        }
-
-        distTar {
-            dependsOn(shadowJar)
-        }
-
-        distZip {
-            dependsOn(shadowJar)
-        }
-
-        startShadowScripts {
-            dependsOn(jar)
-        }
-
-        shadowDistTar {
-            dependsOn(jar)
-        }
-
-        shadowDistZip {
-            dependsOn(jar)
-        }
+    plugins.withId('com.gradleup.shadow') {
+        tasks.named('shadowJar') { archiveClassifier.set('') }
+        tasks.named('jar') { archiveClassifier.set('thin') }
+        tasks.named('build') { dependsOn tasks.named('shadowJar') }
     }
 }
 
-task clean {
-    subprojects {
-        rootProject.clean.dependsOn tasks.matching { it.name == "clean" }
-    }
+tasks.register('package') {
+    group = 'distribution'
+    description = 'Build native launcher installer for the current platform.'
+    dependsOn ':launcher-bootstrap:package'
 }

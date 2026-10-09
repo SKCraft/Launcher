@@ -7,12 +7,14 @@
 package com.skcraft.launcher.model.modpack;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonManagedReference;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.google.common.base.Strings;
 import com.skcraft.launcher.Instance;
 import com.skcraft.launcher.LauncherUtils;
 import com.skcraft.launcher.install.Installer;
+import com.skcraft.launcher.launch.MemorySettings;
 import com.skcraft.launcher.model.loader.LoaderManifest;
 import com.skcraft.launcher.model.minecraft.VersionManifest;
 import lombok.Data;
@@ -29,6 +31,7 @@ import java.util.Map;
 
 @Data
 @EqualsAndHashCode(callSuper = true)
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class Manifest extends BaseManifest {
 
     public static final int MIN_PROTOCOL_VERSION = 3;
@@ -93,6 +96,10 @@ public class Manifest extends BaseManifest {
     }
 
     public void update(Instance instance) {
-        instance.setLaunchModifier(getLaunchModifier());
+        LaunchModifier previousEffective = instance.getLaunchModifier();
+        LaunchModifier newEffective = MemorySettings.computeEffectiveLaunchModifier(getLaunchModifier(), features);
+
+        MemorySettings.syncDefaultsFromManifest(instance, previousEffective, newEffective);
+        instance.setLaunchModifier(newEffective);
     }
 }

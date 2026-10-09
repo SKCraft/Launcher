@@ -20,6 +20,7 @@ import com.skcraft.launcher.launch.runtime.JavaRuntime;
 import com.skcraft.launcher.launch.runtime.JavaRuntimeFinder;
 import com.skcraft.launcher.model.minecraft.*;
 import com.skcraft.launcher.persistence.Persistence;
+import com.skcraft.launcher.update.runtime.JavaVersionResolver;
 import com.skcraft.launcher.util.Environment;
 import com.skcraft.launcher.util.Platform;
 import com.skcraft.launcher.util.SharedLocale;
@@ -38,7 +39,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
-import java.util.function.BiPredicate;
+import java.util.function.BiFunction;
 
 import static com.skcraft.launcher.LauncherUtils.checkInterrupted;
 import static com.skcraft.launcher.util.SharedLocale.tr;
@@ -56,7 +57,7 @@ public class Runner implements Callable<Process>, ProgressObservable {
     private final Instance instance;
     private final Session session;
     private final File extractDir;
-    private final BiPredicate<JavaRuntime, JavaVersion> javaRuntimeMismatch;
+    private final BiFunction<Integer, Integer, MemoryVerificationResult> memoryRequirementMismatch;
     @Getter @Setter private Environment environment = Environment.getInstance();
 
     private VersionManifest versionManifest;
@@ -66,23 +67,26 @@ public class Runner implements Callable<Process>, ProgressObservable {
     private JavaProcessBuilder builder;
     private AssetsRoot assetsRoot;
     private FeatureList.Mutable featureList;
+    private int resolvedWindowWidth;
+    private int resolvedWindowHeight;
 
     /**
      * Create a new instance launcher.
-     *  @param launcher the launcher
-     * @param instance the instance
-     * @param session the session
-     * @param extractDir the directory to extract to
-     * @param javaRuntimeMismatch
+     * 
+     * @param launcher                  the launcher
+     * @param instance                  the instance
+     * @param session                   the session
+     * @param extractDir                the directory to extract to
+     * @param memoryRequirementMismatch
      */
     public Runner(@NonNull Launcher launcher, @NonNull Instance instance,
-                  @NonNull Session session, @NonNull File extractDir,
-                  BiPredicate<JavaRuntime, JavaVersion> javaRuntimeMismatch) {
+            @NonNull Session session, @NonNull File extractDir,
+            BiFunction<Integer, Integer, MemoryVerificationResult> memoryRequirementMismatch) {
         this.launcher = launcher;
         this.instance = instance;
         this.session = session;
         this.extractDir = extractDir;
-        this.javaRuntimeMismatch = javaRuntimeMismatch;
+        this.memoryRequirementMismatch = memoryRequirementMismatch;
         this.featureList = new FeatureList.Mutable();
     }
 
@@ -109,7 +113,7 @@ public class Runner implements Callable<Process>, ProgressObservable {
         builder = new JavaProcessBuilder();
         assetsRoot = launcher.getAssets();
 
-        // Load manifiests
+        // Load manifests
         versionManifest = mapper.readValue(instance.getVersionPath(), VersionManifest.class);
 
         // Load assets index
@@ -152,11 +156,16 @@ public class Runner implements Callable<Process>, ProgressObservable {
         addLegacyArgs();
 
         callLaunchModifier();
-
-        verifyJavaRuntime();
+        LauncherAgents.configure(
+                builder,
+                launcher.getAgentsDir(),
+                versionManifest.getId(),
+                config.isMaximizeWindow());
+        verifyMemory();
 
         ProcessBuilder processBuilder = new ProcessBuilder(builder.buildCommand());
         processBuilder.directory(instance.getContentDir());
+        prepareProcessEnvironment(processBuilder, builder.getRuntime());
         Runner.log.info("Launching: " + builder);
         checkInterrupted();
 
@@ -172,21 +181,48 @@ public class Runner implements Callable<Process>, ProgressObservable {
         instance.modify(builder);
     }
 
-    private void verifyJavaRuntime() {
-        JavaRuntime pickedRuntime = builder.getRuntime();
-        JavaVersion targetVersion = versionManifest.getJavaVersion();
+    /**
+     * Make the selected runtime authoritative for the child process and remove
+     * inherited option variables that could inject unsupported flags.
+     */
+    static void prepareProcessEnvironment(ProcessBuilder processBuilder, JavaRuntime runtime) {
+        Map<String, String> env = processBuilder.environment();
+        env.remove("_JAVA_OPTIONS");
+        env.remove("JAVA_TOOL_OPTIONS");
+        env.remove("JDK_JAVA_OPTIONS");
 
-        if (pickedRuntime == null || targetVersion == null) {
+        if (runtime == null || runtime.getDir() == null) {
             return;
         }
 
-        if (pickedRuntime.getMajorVersion() != targetVersion.getMajorVersion()) {
-            boolean launchAnyway = javaRuntimeMismatch.test(pickedRuntime, targetVersion);
+        File javaHome = runtime.getDir().getAbsoluteFile();
+        env.put("JAVA_HOME", javaHome.getPath());
+        env.put("JRE_HOME", javaHome.getPath());
 
-            if (!launchAnyway) {
-                throw new CancellationException("Launch cancelled by user.");
-            }
+        File bin = new File(javaHome, "bin");
+        if (!bin.isDirectory()) {
+            return;
         }
+
+        String pathKey = env.containsKey("Path") ? "Path" : "PATH";
+        String current = env.get(pathKey);
+        env.put(pathKey, bin.getAbsolutePath() + File.pathSeparator + (current == null ? "" : current));
+    }
+
+    private void verifyMemory() {
+        if (!MemoryRequirements.verifyInstanceMemory(instance, memoryRequirementMismatch)) {
+            throw new CancellationException("Launch cancelled: memory requirements were not met.");
+        }
+
+        MemorySettings.Resolved memory = MemorySettings.resolve(instance);
+        builder.setMinMemory(memory.getMinMemory());
+        builder.setMaxMemory(memory.getMaxMemory());
+    }
+
+    public enum MemoryVerificationResult {
+        CANCEL,
+        UPDATE_INSTANCE_SETTINGS,
+        LAUNCH_ANYWAY
     }
 
     /**
@@ -242,61 +278,31 @@ public class Runner implements Callable<Process>, ProgressObservable {
      * @throws IOException on I/O error
      */
     private void addJvmArgs() throws IOException, LauncherException {
-        Optional<MemorySettings> memorySettings = Optional.ofNullable(instance.getSettings().getMemorySettings());
-
-        int minMemory = memorySettings
-                .map(MemorySettings::getMinMemory)
-                .orElse(config.getMinMemory());
-
-        int maxMemory = memorySettings
-                .map(MemorySettings::getMaxMemory)
-                .orElse(config.getMaxMemory());
-
-        int permGen = config.getPermGen();
-
-        if (minMemory <= 0) {
-            minMemory = 1024;
-        }
-
-        if (maxMemory <= 0) {
-            maxMemory = 1024;
-        }
-
-        if (permGen <= 0) {
-            permGen = 128;
-        }
-
-        if (permGen <= 64) {
-            permGen = 64;
-        }
-
-        if (minMemory > maxMemory) {
-            maxMemory = minMemory;
-        }
-
-        builder.setMinMemory(minMemory);
-        builder.setMaxMemory(maxMemory);
-        builder.setPermGen(permGen);
+        MemorySettings.Resolved memory = MemorySettings.resolve(instance);
+        builder.setMinMemory(memory.getMinMemory());
+        builder.setMaxMemory(memory.getMaxMemory());
 
         JavaRuntime selectedRuntime = Optional.ofNullable(instance.getSettings().getRuntime())
-                .orElseGet(() -> Optional.ofNullable(versionManifest.getJavaVersion())
-                        .flatMap(JavaRuntimeFinder::findBestJavaRuntime)
-                        .orElse(config.getJavaRuntime())
-                );
+                .orElseGet(() -> {
+                    String managedComponent = instance.getSettings().getManagedRuntimeComponent();
+                    if (managedComponent != null) {
+                        JavaVersion managedVersion = new JavaVersion();
+                        managedVersion.setComponent(managedComponent);
+                        return launcher.getRuntimeManager().getRuntime(managedVersion).orElse(null);
+                    }
+
+                    JavaVersion requiredVersion = JavaVersionResolver.resolve(launcher, instance, versionManifest);
+                    return launcher.getRuntimeManager().getRuntime(requiredVersion)
+                            .orElseGet(() -> JavaRuntimeFinder.findBestJavaRuntime(requiredVersion).orElse(null));
+                });
 
         // Builder defaults to the PATH `java` if the runtime is null
         builder.setRuntime(selectedRuntime);
 
         List<String> flags = builder.getFlags();
-        String[] rawJvmArgsList = new String[] {
-                config.getJvmArgs(),
-                instance.getSettings().getCustomJvmArgs()
-        };
-
-        for (String rawJvmArgs : rawJvmArgsList) {
-            if (!Strings.isNullOrEmpty(rawJvmArgs)) {
-                flags.addAll(JavaProcessBuilder.splitArgs(rawJvmArgs));
-            }
+        String rawJvmArgs = instance.getSettings().getCustomJvmArgs();
+        if (!Strings.isNullOrEmpty(rawJvmArgs)) {
+            flags.addAll(JavaProcessBuilder.splitArgs(rawJvmArgs));
         }
 
         List<GameArgument> javaArguments = versionManifest.getArguments().getJvmArguments();
@@ -318,6 +324,51 @@ public class Runner implements Callable<Process>, ProgressObservable {
 
             flags.add(loggingSub.replace(config.getArgument()));
         }
+
+        addNativeAccessFlags(selectedRuntime);
+    }
+
+    /**
+     * Java 24 warns when LWJGL calls {@code System.load}, and a later release
+     * will refuse the call. {@code ALL-UNNAMED} covers classpath libraries.
+     * NeoForge loads LWJGL in a child module layer, which
+     * {@code --enable-native-access} does not reach, so those loads stay allowed.
+     */
+    private void addNativeAccessFlags(JavaRuntime runtime) {
+        if (javaFeatureVersion(runtime) < 24) {
+            return;
+        }
+
+        addLauncherJvmOption("--enable-native-access", "ALL-UNNAMED");
+        addLauncherJvmOption("--illegal-native-access", "allow");
+    }
+
+    private void addLauncherJvmOption(String option, String value) {
+        if (hasJvmOption(builder.getLauncherFlags(), option) || hasJvmOption(builder.getFlags(), option)) {
+            return;
+        }
+        builder.getLauncherFlags().add(option + "=" + value);
+    }
+
+    private static int javaFeatureVersion(JavaRuntime runtime) {
+        if (runtime == null || runtime.getVersion() == null) {
+            return 0;
+        }
+        try {
+            return runtime.getMajorVersion();
+        } catch (RuntimeException e) {
+            return 0;
+        }
+    }
+
+    private static boolean hasJvmOption(List<String> flags, String option) {
+        String prefix = option + "=";
+        for (String flag : flags) {
+            if (flag != null && (flag.equals(option) || flag.startsWith(prefix))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -387,12 +438,13 @@ public class Runner implements Callable<Process>, ProgressObservable {
     }
 
     /**
-     * Add window arguments.
+     * Add window size args from configuration.
      */
     private void addWindowArgs() {
-        int width = config.getWindowWidth();
+        resolvedWindowWidth = config.getWindowWidth();
+        resolvedWindowHeight = config.getWindowHeight();
 
-        if (width >= 10) {
+        if (resolvedWindowWidth >= 10) {
             featureList.addFeature("has_custom_resolution", true);
         }
     }
@@ -412,9 +464,9 @@ public class Runner implements Callable<Process>, ProgressObservable {
             if (featureList.hasFeature("has_custom_resolution")) {
                 List<String> args = builder.getArgs();
                 args.add("--width");
-                args.add(String.valueOf(config.getWindowWidth()));
+                args.add(String.valueOf(resolvedWindowWidth));
                 args.add("--height");
-                args.add(String.valueOf(config.getWindowHeight()));
+                args.add(String.valueOf(resolvedWindowHeight));
             }
 
             // Add old platform hacks that the new manifests already specify
@@ -455,8 +507,8 @@ public class Runner implements Callable<Process>, ProgressObservable {
         map.put("assets_root", launcher.getAssets().getDir().getAbsolutePath());
         map.put("assets_index_name", versionManifest.getAssetId());
 
-        map.put("resolution_width", String.valueOf(config.getWindowWidth()));
-        map.put("resolution_height", String.valueOf(config.getWindowHeight()));
+        map.put("resolution_width", String.valueOf(resolvedWindowWidth));
+        map.put("resolution_height", String.valueOf(resolvedWindowHeight));
 
         map.put("launcher_name", launcher.getTitle());
         map.put("launcher_version", launcher.getVersion());

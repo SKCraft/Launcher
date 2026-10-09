@@ -9,6 +9,7 @@ package com.skcraft.launcher.creator.model.swing;
 import com.skcraft.launcher.builder.FeaturePattern;
 
 import javax.swing.table.AbstractTableModel;
+import java.util.Collections;
 import java.util.List;
 
 public class FeaturePatternTableModel extends AbstractTableModel {
@@ -28,6 +29,8 @@ public class FeaturePatternTableModel extends AbstractTableModel {
                 return "Recommendation";
             case 2:
                 return "Default?";
+            case 3:
+                return "Min Memory Increase";
             default:
                 return null;
         }
@@ -42,6 +45,8 @@ public class FeaturePatternTableModel extends AbstractTableModel {
                 return String.class;
             case 2:
                 return String.class;
+            case 3:
+                return Integer.class;
             default:
                 return null;
         }
@@ -63,7 +68,7 @@ public class FeaturePatternTableModel extends AbstractTableModel {
 
     @Override
     public int getColumnCount() {
-        return 3;
+        return 4;
     }
 
     @Override
@@ -75,6 +80,8 @@ public class FeaturePatternTableModel extends AbstractTableModel {
                 return features.get(rowIndex).getFeature().getRecommendation();
             case 2:
                 return features.get(rowIndex).getFeature().isSelected() ? "Yes" : "";
+            case 3:
+                return features.get(rowIndex).getFeature().getMinMemoryDelta();
             default:
                 return null;
         }
@@ -92,6 +99,24 @@ public class FeaturePatternTableModel extends AbstractTableModel {
     public void removeFeature(int index) {
         features.remove(index);
         fireTableDataChanged();
+    }
+
+    public void moveFeatureUp(int index) {
+        if (index <= 0 || index >= features.size()) {
+            return;
+        }
+
+        Collections.swap(features, index, index - 1);
+        fireTableRowsUpdated(index - 1, index);
+    }
+
+    public void moveFeatureDown(int index) {
+        if (index < 0 || index >= features.size() - 1) {
+            return;
+        }
+
+        Collections.swap(features, index, index + 1);
+        fireTableRowsUpdated(index, index + 1);
     }
 
 }

@@ -1,8 +1,6 @@
 SKCraft Launcher
 ================
 
-![Now with 1.13+ support!](readme/now_with_support.png)
-
 [![Liberapay](https://liberapay.com/assets/widgets/donate.svg)](https://liberapay.com/offbeatwitch/donate)
 
 *If you rely on this software, please consider [donating](https://liberapay.com/offbeatwitch/donate) to help keep it maintained!*
@@ -14,6 +12,7 @@ Need to make it easy for people to install and play your modpack? The SKCraft La
 :heavy_check_mark: You don't want to depend on anyone else  
 :heavy_check_mark: There's several modpacks you want to provide as a set  
 :heavy_check_mark: You want to provide 'hidden' modpacks that are only accessible by a secret code
+:heavy_check_mark: You want Windows / Linux / macOS installers for distributing the launcher itself
 
 It may not be for you if:
 
@@ -27,7 +26,9 @@ Creating modpacks with this launcher is super easy: :one: only drag & drop of co
 
 The launcher has all standard features that you'd expect like :one: resume of incomplete downloads, :two: incremental updates, and :three: file deduplication (saves disk space when you have files duplicated between updates or modpacks).
 
-LiteLoader, Forge, Fabric, and custom .jar mods are supported. You can put resource packs in, or really even random mod files that don't go in the configs or mods folder.
+LiteLoader, Forge, Fabric, NeoForge, and custom .jar mods are supported. You can put resource packs in, or really even random mod files that don't go in the configs or mods folder.
+
+Light and dark modes are supported. News is shown in an embedded browser and can be set per instance. Players can sign in with Microsoft or use offline profiles. You can build native installers for Windows, Linux, and macOS — see [launcher-bootstrap/installer/README.md](launcher-bootstrap/installer/README.md).
 
 You do need some sort of website, but it does **not** need anything complicated like PHP.
 
@@ -39,7 +40,29 @@ Best of all, our launcher is Minecraft's oldest surviving modpack launcher platf
 
 You'll probably need a few hours to get everything working. Fortunately, we have a [detailed wiki](https://github.com/SKCraft/Launcher/wiki) with screenshots for every step, intended for someone with minimal technical experience.
 
-For your evaluation, there are sample files provided that you will be able to upload to your site to see if it even works for you.
+For your evaluation, there are [sample files](sample-files/) provided that you will be able to upload to your site to see if it even works for you.
+
+## Building
+
+Build with a Java 17 JDK. The Gradle wrapper should also be run by Java 17:
+
+```
+gradlew.bat build
+```
+
+For native installer packaging:
+
+- Windows: `gradlew.bat :launcher-bootstrap:packageWindows "-Pversion=..."` (NSIS Setup.exe and `{App Name} Portable.zip`; unsigned unless Azure Artifact Signing is configured — see [installer README](launcher-bootstrap/installer/README.md#optional-authenticode-signing))
+- Linux: `./gradlew :launcher-bootstrap:packageLinux -Pversion=...` (AppImage + Flatpak + DEB)
+- Linux from Windows: `build.bat --linux` (WSL hybrid; AppImage + Flatpak + DEB)
+- Linux from Windows + WSL: `gradlew.bat :launcher-bootstrap:packageLinuxWsl -Pversion=... -PwslDistro=Ubuntu`
+- macOS: `./gradlew :launcher-bootstrap:packageMac -Pversion=...` (builds `.dmg` and `.pkg`)
+
+All of those start from the same staged runtime image:
+
+```
+gradlew.bat :launcher-bootstrap:assembleAppImage
+```
 
 ## Pretty Pictures
 
@@ -62,23 +85,27 @@ LiteLoader and Forge installers, or Fabric Loader, go into the *loaders* folder.
 
 ### More Pictures
 
-There's a dark version of the launcher (personally not the creator's cup of tea) that you can use:
+The launcher comes in light and dark modes:
 
-![Skinned](readme/launcher_skinned.png)
+![Light Mode](readme/launcher-light.png)
+
+![Dark Mode](readme/launcher-dark.png)
 
 Users can select optional mods/features:
 
 ![Optional Features](readme/features.png)
 
-The launcher can update itself and you can use it in portable mode too.
+Accounts support Microsoft sign-in and offline profiles:
 
-### The Light Theme
+![Accounts](readme/accounts.png)
 
-![Main Launcher](readme/launcher.png)
+You can set Java, memory, and JVM arguments per instance:
 
 ![Options](readme/options.png)
 
 ![Console](readme/log.png)
+
+The launcher can update itself and you can use it in portable mode too.
 
 ## Contributing
 

@@ -17,6 +17,7 @@ import net.miginfocom.swing.MigLayout;
 
 import javax.swing.*;
 import java.awt.*;
+import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 
 public class PackManagerFrame extends JFrame {
@@ -29,26 +30,30 @@ public class PackManagerFrame extends JFrame {
     @Getter private final JButton testButton = new JButton("Test", SwingHelper.createIcon(Creator.class, "test.png"));
     @Getter private final JButton buildButton = new JButton("Build", SwingHelper.createIcon(Creator.class, "build.png"));
 
-    @Getter private final JMenuItem newPackMenuItem = new JMenuItem("New Pack...");
-    @Getter private final JMenuItem newPackAtLocationMenuItem = new JMenuItem("New Pack at Location...");
-    @Getter private final JMenuItem importPackMenuItem = new JMenuItem("Add Existing Pack...");
-    @Getter private final JMenuItem changePackLocationMenuItem = new JMenuItem("Change Pack Location...");
+    @Getter private final JMenuItem newPackMenuItem = new JMenuItem("New Pack");
+    @Getter private final JMenuItem newPackAtLocationMenuItem = new JMenuItem("New Pack at Location");
+    @Getter private final JMenuItem importPackMenuItem = new JMenuItem("Add Existing Pack");
+    @Getter private final JMenuItem changePackLocationMenuItem = new JMenuItem("Change Pack Location");
     @Getter private final JMenuItem refreshMenuItem = new JMenuItem("Reload Workspace");
-    @Getter private final JMenuItem removePackItem = new JMenuItem("Remove Pack...");
-    @Getter private final JMenuItem deletePackItem = new JMenuItem("Delete Pack Forever...");
+    @Getter private final JMenuItem removePackItem = new JMenuItem("Remove Pack");
+    @Getter private final JMenuItem deletePackItem = new JMenuItem("Delete Pack Forever");
     @Getter private final JMenuItem quitMenuItem = new JMenuItem("Exit");
-    @Getter private final JMenuItem editConfigMenuItem = new JMenuItem("Edit modpack.json...");
+    @Getter private final JMenuItem editConfigMenuItem = new JMenuItem("Edit modpack.json");
     @Getter private final JMenuItem openFolderMenuItem = new JMenuItem("Open Directory");
-    @Getter private final JMenuItem checkProblemsMenuItem = new JMenuItem("Scan for Problems...");
+    @Getter private final JMenuItem checkProblemsMenuItem = new JMenuItem("Scan for Problems");
     @Getter private final JMenuItem testMenuItem = new JMenuItem("Test");
     @Getter private final JMenuItem testOnlineMenuItem = new JMenuItem("Test Online");
-    @Getter private final JMenuItem optionsMenuItem = new JMenuItem("Test Launcher Options...");
-    @Getter private final JMenuItem instanceOptionsMenuItem = new JMenuItem("Test Instance Options...");
+    @Getter private final JMenuItem selectFeaturesMenuItem = new JMenuItem("Select optional features");
+    @Getter private final JMenuItem verifyFilesMenuItem = new JMenuItem("Verify Files & Launch");
+    @Getter private final JMenuItem reinstallModsMenuItem = new JMenuItem("Reinstall instance");
+    @Getter private final JMenuItem accountsMenuItem = new JMenuItem("Test Accounts");
+    @Getter private final JMenuItem optionsMenuItem = new JMenuItem("Test Launcher Options");
+    @Getter private final JMenuItem instanceOptionsMenuItem = new JMenuItem("Test Instance Options");
     @Getter private final JMenuItem clearInstanceMenuItem = new JMenuItem("Delete Test Launcher Instances");
     @Getter private final JMenuItem clearWebRootMenuItem = new JMenuItem("Empty Test Web Server");
-    @Getter private final JMenuItem buildMenuItem = new JMenuItem("Build Pack...");
-    @Getter private final JMenuItem deployServerMenuItem = new JMenuItem("Deploy Server...");
-    @Getter private final JMenuItem generatePackagesMenuItem = new JMenuItem("Generate packages.json...");
+    @Getter private final JMenuItem buildMenuItem = new JMenuItem("Build Pack");
+    @Getter private final JMenuItem deployServerMenuItem = new JMenuItem("Deploy Server");
+    @Getter private final JMenuItem generatePackagesMenuItem = new JMenuItem("Generate package listing");
     @Getter private final JMenuItem openOutputFolderMenuItem = new JMenuItem("Open Upload Folder");
     @Getter private final JMenuItem versionCheckMenuItem = new JMenuItem("Check for Mod Updates");
     @Getter private final JMenuItem openWorkspaceFolderMenuItem = new JMenuItem("Open Workspace Folder");
@@ -111,16 +116,16 @@ public class PackManagerFrame extends JFrame {
     }
 
     private void initMenu() {
-        int ctrlKeyMask = Toolkit.getDefaultToolkit().getMenuShortcutKeyMask();
+        int ctrlKeyMask = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
 
         newPackMenuItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_N, ctrlKeyMask));
-        newPackAtLocationMenuItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_N, ctrlKeyMask | Event.SHIFT_MASK));
+        newPackAtLocationMenuItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_N, ctrlKeyMask | InputEvent.SHIFT_DOWN_MASK));
         editConfigMenuItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_E, ctrlKeyMask));
-        openFolderMenuItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_O, ctrlKeyMask | Event.SHIFT_MASK));
+        openFolderMenuItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_O, ctrlKeyMask | InputEvent.SHIFT_DOWN_MASK));
         testMenuItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_F5, 0));
         testOnlineMenuItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_F6, 0));
-        buildMenuItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_F10, Event.SHIFT_MASK));
-        deployServerMenuItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_F9, Event.SHIFT_MASK));
+        buildMenuItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_F10, InputEvent.SHIFT_DOWN_MASK));
+        deployServerMenuItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_F9, InputEvent.SHIFT_DOWN_MASK));
         docsMenuItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_F1, 0));
 
         JMenuBar menuBar;
@@ -163,6 +168,11 @@ public class PackManagerFrame extends JFrame {
         menu.add(testMenuItem);
         menu.add(testOnlineMenuItem);
         menu.addSeparator();
+        menu.add(selectFeaturesMenuItem);
+        menu.add(verifyFilesMenuItem);
+        menu.add(reinstallModsMenuItem);
+        menu.addSeparator();
+        menu.add(accountsMenuItem);
         menu.add(optionsMenuItem);
         menu.add(instanceOptionsMenuItem);
         menu.addSeparator();
@@ -182,7 +192,7 @@ public class PackManagerFrame extends JFrame {
 
         menu = new JMenu("Tools");
         menu.setMargin(menuInset);
-        menu.setMnemonic('t');
+        menu.setMnemonic('o');
         menuBar.add(menu);
         menu.add(versionCheckMenuItem);
         menu.addSeparator();
