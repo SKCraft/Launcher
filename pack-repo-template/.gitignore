@@ -3,3 +3,6 @@
 
 # What scripts/packs.py builds and downloads
 /build/
+
+# Creator Tools' list of packs and its test launcher, when this folder is opened as a workspace
+/.modpacks/

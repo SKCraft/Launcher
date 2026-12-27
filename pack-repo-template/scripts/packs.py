@@ -313,6 +313,14 @@ def changed_manifests():
     return [name for name, manifest in manifests_in(OUT).items() if live.get(name) != manifest]
 
 
+def listed(folder):
+    """The manifests that the list of modpacks in a folder names, which are the modpacks the launcher shows."""
+    path = folder / LISTING
+    if not path.is_file():
+        return set()
+    return {str(package.get("location")) for package in json.loads(path.read_text("utf-8")).get("packages", [])}
+
+
 def summary():
     live = manifests_in(LIVE)
     built = manifests_in(OUT)
@@ -348,6 +356,13 @@ def summary():
             lines.append("")
         else:
             lines += ["The files are the same. Only settings of the pack changed.", ""]
+
+    shown, hidden = sorted(listed(OUT) - listed(LIVE)), sorted(listed(LIVE) - listed(OUT))
+    if shown or hidden:
+        lines += [f"### {LISTING}", ""]
+        lines += [f"- The launcher will start to show `{name}`" for name in shown]
+        lines += [f"- **The launcher will no longer show `{name}`**" for name in hidden]
+        lines.append("")
 
     packs = sorted((OUT / "packs").glob("*.pack")) if (OUT / "packs").is_dir() else []
     if packs:
@@ -411,6 +426,12 @@ def publish(dry_run):
     if not dry_run:
         storage()
     changed = changed_manifests()
+
+    # An empty list would take every modpack out of every launcher. That is what a listing.json
+    # that was never filled in does, so it is stopped here, before anything is uploaded.
+    if listed(LIVE) and not listed(OUT) and (OUT / LISTING).is_file():
+        die(f"listing.json lists no modpacks, but the launcher shows {', '.join(sorted(listed(LIVE)))} now. "
+            "Publishing would empty the launcher's list. Add the modpacks to listing.json.")
 
     # 1. What the manifests point at goes first, so that no manifest ever points at a file that isn't there.
     #    These files never change once they exist: a library has its version in its path, and a pack file
